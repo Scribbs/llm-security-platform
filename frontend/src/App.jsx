@@ -1,7 +1,10 @@
 import React, { useState, useEffect } from 'react'
 import { useAuth } from './auth.jsx'
 
-const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+// Empty VITE_API_URL means "same origin" so nginx can proxy /api to the backend.
+// Fall back to absolute only when an explicit URL is provided.
+const rawApi = import.meta.env.VITE_API_URL
+const API = (rawApi === undefined || rawApi === null || rawApi === '') ? '' : rawApi
 
 const AVAILABLE_TOOLS = [
   { id: 'garak', name: 'Garak (NVIDIA)', desc: 'Broad LLM vulnerability probes' },
