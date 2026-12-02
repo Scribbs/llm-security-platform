@@ -4,6 +4,8 @@
 #
 # Disables the NVIDIA GPU Ollama service and points the backend at the
 # host's native Ollama via host.docker.internal (Docker Desktop on Mac).
+# Also sets VITE_API_URL empty so the frontend uses relative /api paths
+# (proxied by nginx) and avoids CORS / failed-to-fetch issues.
 
 services:
   ollama:
@@ -13,6 +15,7 @@ services:
     environment:
       OPENAI_API_KEY: ollama
       OPENAI_BASE_URL: http://host.docker.internal:11434/v1
+      CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000","http://localhost:8080"]'
     depends_on:
       postgres:
         condition: service_healthy
@@ -20,3 +23,14 @@ services:
         condition: service_healthy
       keycloak:
         condition: service_healthy
+
+  frontend:
+    build:
+      args:
+        VITE_API_URL: ""
+        VITE_KEYCLOAK_URL: http://localhost:8080
+        VITE_KEYCLOAK_REALM: lsap
+        VITE_KEYCLOAK_CLIENT_ID: lsap-frontend
+    depends_on:
+      - backend
+      - keycloak
