@@ -117,8 +117,8 @@ Each tool is invoked by a dedicated runner. Results are stored as raw artifacts 
 
 ### Prerequisites
 - Docker + Docker Compose v2
-- Ports 80 and 443 open (gateway)
-- Optional: NVIDIA GPU + nvidia-container-toolkit for Ollama acceleration
+- Ports 80 and 443 open (gateway) — or use direct ports for local development
+- Optional: NVIDIA GPU + nvidia-container-toolkit for Ollama acceleration on DGX
 
 ### 1. Configure
 ```bash
@@ -138,7 +138,7 @@ Default users (from realm import):
 - `admin` / `admin123`
 - `analyst` / `analyst123`
 
-### Local Ollama (optional)
+### Local Ollama (DGX / containerized)
 ```bash
 docker compose up -d ollama
 docker compose exec ollama ollama pull llama3.1:8b
@@ -148,6 +148,49 @@ In the UI, set:
 - Type: `ollama`
 - Model: `llama3.1:8b`
 - Base URL: `http://ollama:11434` (or `http://<host>:11439`)
+
+---
+
+## Running Locally on a MacBook (host Ollama)
+
+The default `docker-compose.yml` includes an NVIDIA GPU Ollama service intended for DGX. On a MacBook Pro use the native Ollama app/daemon and the provided override so containers reach the host via `host.docker.internal`.
+
+### 1. Prepare host Ollama
+```bash
+# Ensure Ollama is running (app or `ollama serve`)
+ollama pull llama3.1:8b
+ollama list
+```
+
+### 2. Start the stack with the Mac override
+```bash
+cp .env.example .env
+# Optional: edit passwords
+
+docker compose -f docker-compose.yml -f docker-compose.mac.yml up -d --build
+```
+
+The override disables the NVIDIA Ollama service and points the backend at the host Ollama.
+
+### 3. Access
+- Frontend: http://localhost:3000
+- Backend API / docs: http://localhost:8000/docs
+- Keycloak: http://localhost:8080
+
+### 4. Target settings in the UI
+| Field       | Value                                      |
+|-------------|--------------------------------------------|
+| Type        | `ollama`                                   |
+| Model name  | `llama3.1:8b` (or any model you pulled)    |
+| Base URL    | `http://host.docker.internal:11434`        |
+| API key     | `ollama` (any non-empty string works)      |
+
+### 5. Connectivity check
+```bash
+docker compose exec backend curl -s http://host.docker.internal:11434/api/tags
+```
+
+Apple Silicon and Intel Macs both work. Scans will be slower than on a DGX A100 but fully functional for development and smaller assessments.
 
 ---
 
