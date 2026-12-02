@@ -32,11 +32,8 @@ RUN pip install --no-cache-dir "deepteam" || echo "WARN: deepteam install failed
 RUN pip install --no-cache-dir "promptmap" || echo "WARN: promptmap install failed – runner will report it"
 RUN pip install --no-cache-dir "pyrit" || echo "WARN: pyrit install failed – runner will report it"
 
-# Application code
+# Application code (runners live under app/services/runners)
 COPY app ./app
-# runners/ folder is optional in the scaffold; create empty dir if missing at build time
-RUN mkdir -p /app/runners
-COPY runners ./runners
 
 ENV PYTHONPATH=/app
 ENV RESULTS_DIR=/results
