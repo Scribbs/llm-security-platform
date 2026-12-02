@@ -1,0 +1,22 @@
+# MacBook / host Ollama override
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.mac.yml up -d --build
+#
+# Disables the NVIDIA GPU Ollama service and points the backend at the
+# host's native Ollama via host.docker.internal (Docker Desktop on Mac).
+
+services:
+  ollama:
+    profiles: ["do-not-start"]
+
+  backend:
+    environment:
+      OPENAI_API_KEY: ollama
+      OPENAI_BASE_URL: http://host.docker.internal:11434/v1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
