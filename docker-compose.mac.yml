@@ -31,6 +31,9 @@ services:
         VITE_KEYCLOAK_URL: http://localhost:8080
         VITE_KEYCLOAK_REALM: lsap
         VITE_KEYCLOAK_CLIENT_ID: lsap-frontend
+    volumes:
+      # Live nginx config so API proxy works even if image was not rebuilt
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - backend
       - keycloak
