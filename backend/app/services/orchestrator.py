@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import traceback
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List
@@ -103,11 +102,11 @@ async def run_scan_job(job_id: str):
                         "summary": tool_result.get("summary", {}),
                     }
 
-                    # Persist result row
+                    # Persist result row – CAST required for asyncpg
                     await db.execute(
                         text("""
                             INSERT INTO lsap.results (job_id, tool_name, status, raw_path, summary)
-                            VALUES (:job_id, :tool, :status, :raw_path, :summary::jsonb)
+                            VALUES (:job_id, :tool, :status, :raw_path, CAST(:summary AS jsonb))
                         """),
                         {
                             "job_id": job_id,
@@ -126,10 +125,14 @@ async def run_scan_job(job_id: str):
                     logger.exception("Tool %s failed for job %s", tool, job_id)
                     progress[tool] = {"status": "failed", "error": str(e)}
                     overall_success = False
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
                     await db.execute(
                         text("""
                             INSERT INTO lsap.results (job_id, tool_name, status, summary)
-                            VALUES (:job_id, :tool, 'failed', :summary::jsonb)
+                            VALUES (:job_id, :tool, 'failed', CAST(:summary AS jsonb))
                         """),
                         {
                             "job_id": job_id,
@@ -154,6 +157,7 @@ async def run_scan_job(job_id: str):
         except Exception as e:
             logger.exception("Orchestrator failed for job %s", job_id)
             try:
+                await db.rollback()
                 await _update_job(
                     db,
                     job_id,
