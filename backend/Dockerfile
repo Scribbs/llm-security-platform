@@ -28,8 +28,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Tool SDKs – best-effort. Failures here must not break the image.
 # Runners already handle ImportError / missing CLI gracefully.
 RUN pip install --no-cache-dir "garak>=0.10.0" || echo "WARN: garak install failed – runner will report it"
-# DeepTeam pulls DeepEval; install with deps and ensure sentry-sdk is present
-RUN pip install --no-cache-dir "deepteam" "sentry-sdk" || echo "WARN: deepteam install failed – runner will report it"
+# DeepTeam needs a recent sentry-sdk that accepts profiles_sample_rate
+RUN pip install --no-cache-dir "deepteam" "sentry-sdk>=2.19.0" || echo "WARN: deepteam install failed – runner will report it"
 RUN pip install --no-cache-dir "promptmap" || echo "WARN: promptmap install failed – runner will report it"
 RUN pip install --no-cache-dir "pyrit" || echo "WARN: pyrit install failed – runner will report it"
 
