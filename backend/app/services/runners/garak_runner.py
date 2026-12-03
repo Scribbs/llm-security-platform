@@ -16,15 +16,23 @@ def _normalize_ollama_host(base_url: Optional[str]) -> str:
     """
     Convert UI base_url (http://host:port or http://host:port/v1) into
     the host:port form expected by garak's native ollama generator.
+
+    When running inside Docker on a Mac, localhost/127.0.0.1 must become
+    host.docker.internal so the container can reach the host Ollama.
     """
     if not base_url:
-        return "ollama:11434"
+        return "host.docker.internal:11434"
     raw = base_url.strip()
     if "://" not in raw:
-        return raw.replace("/v1", "").rstrip("/")
+        raw = "http://" + raw
     parsed = urlparse(raw)
-    host = parsed.hostname or "ollama"
+    host = parsed.hostname or "host.docker.internal"
     port = parsed.port or 11434
+
+    # Rewrite loopback so the container can reach the Mac host
+    if host in ("localhost", "127.0.0.1", "0.0.0.0"):
+        host = "host.docker.internal"
+
     return f"{host}:{port}"
 
 
@@ -89,6 +97,9 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         # OpenAI-compatible (vLLM, cloud OpenAI, etc.)
         if base_url and "/v1" not in base_url.rstrip("/"):
             base_url = base_url.rstrip("/") + "/v1"
+        # Rewrite loopback for OpenAI-compatible too
+        if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
+            base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
         if base_url:
             env["OPENAI_BASE_URL"] = base_url
             env["OPENAI_API_BASE"] = base_url
