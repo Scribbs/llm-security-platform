@@ -15,8 +15,8 @@ aiofiles==24.1.0
 jinja2==3.1.5
 pyyaml==6.0.2
 tenacity==9.0.0
-# DeepTeam/DeepEval dependency
-sentry-sdk>=2.0.0
+# DeepTeam/DeepEval requires a recent sentry-sdk that accepts profiles_sample_rate
+sentry-sdk>=2.19.0
 # orjson intentionally omitted – can require Rust on some platforms; stdlib json is fine
 
 # NOTE: garak / deepteam / pyrit / promptmap are installed in the Dockerfile
