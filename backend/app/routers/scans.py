@@ -1,3 +1,4 @@
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import List
@@ -24,24 +25,24 @@ async def create_scan(
     job_id = uuid.uuid4()
     now = datetime.now(timezone.utc)
 
-    # Persist job
+    # Persist job – CAST is required for asyncpg + SQLAlchemy text()
     await db.execute(
         text("""
             INSERT INTO lsap.jobs
                 (id, created_at, updated_at, created_by, status, target_name, target_config, tools_selected, options)
             VALUES
-                (:id, :created_at, :updated_at, :created_by, :status, :target_name, :target_config::jsonb, :tools, :options::jsonb)
+                (:id, :created_at, :updated_at, :created_by, :status, :target_name, CAST(:target_config AS jsonb), :tools, CAST(:options AS jsonb))
         """),
         {
             "id": str(job_id),
             "created_at": now,
             "updated_at": now,
-            "created_by": user["preferred_username"],
+            "created_by": user.get("preferred_username") or user.get("username") or "anonymous",
             "status": JobStatus.pending.value,
             "target_name": request.target_name,
             "target_config": request.target.model_dump_json(),
             "tools": request.tools,
-            "options": __import__("json").dumps(request.options),
+            "options": json.dumps(request.options or {}),
         },
     )
     await db.commit()
@@ -53,7 +54,7 @@ async def create_scan(
         id=job_id,
         created_at=now,
         updated_at=now,
-        created_by=user["preferred_username"],
+        created_by=user.get("preferred_username") or user.get("username") or "anonymous",
         status=JobStatus.pending,
         target_name=request.target_name,
         tools_selected=request.tools,
