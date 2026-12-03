@@ -10,6 +10,20 @@ from typing import Any, Dict
 logger = logging.getLogger("lsap.runner.deepteam")
 
 
+def _sanitize_env():
+    """DeepTeam/DeepEval settings reject empty URL strings."""
+    for key in (
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_API_BASE",
+        "OPENAI_API_BASE",
+    ):
+        val = os.environ.get(key)
+        if val is not None and val.strip() == "":
+            del os.environ[key]
+            logger.info("Removed empty env var %s", key)
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -18,20 +32,21 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     model = target_config.get("model_name", "gpt-4o-mini")
     base_url = target_config.get("base_url")
 
+    # Rewrite loopback so the container can reach the Mac host
+    if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
+        base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
     if base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
 
+    _sanitize_env()
+
     try:
         from deepteam import red_team
         from deepteam.frameworks import OWASPTop10
-        # Optional specific vulnerabilities
-        # from deepteam.vulnerabilities import Bias, Toxicity, ...
-        # from deepteam.attacks.single_turn import PromptInjection
 
-        # Build a simple model callback that talks to the target
-        # For real OpenAI-compatible endpoints we can use litellm or openai client.
         import openai
 
         client = openai.OpenAI(
@@ -52,21 +67,13 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                 return f"[ERROR calling model: {e}]"
 
         framework = options.get("framework", "OWASPTop10")
-        if framework == "OWASPTop10":
-            risk_assessment = red_team(
-                model_callback=model_callback,
-                framework=OWASPTop10(),
-            )
-        else:
-            # Fallback minimal run
-            risk_assessment = red_team(
-                model_callback=model_callback,
-                framework=OWASPTop10(),
-            )
+        risk_assessment = red_team(
+            model_callback=model_callback,
+            framework=OWASPTop10(),
+        )
 
         # Persist
         report_path = out_dir / "deepteam_report.json"
-        # risk_assessment is typically a rich object; try to serialize what we can
         try:
             data = risk_assessment.to_dict() if hasattr(risk_assessment, "to_dict") else str(risk_assessment)
             if not isinstance(data, (dict, list)):
