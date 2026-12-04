@@ -1,7 +1,8 @@
 """
 DeepTeam runner – uses the deepteam Python API for red-teaming.
 Target calls go to Ollama's native /api/chat.
-DeepTeam's internal judge is pointed at the same Ollama via env vars.
+Simulator and evaluation models are pointed at the same local Ollama model
+so DeepTeam does not request gpt-4o / gpt-3.5-turbo (which 404 on Ollama).
 """
 import json
 import logging
@@ -59,6 +60,21 @@ def _ollama_root(base_url: str | None) -> str:
     return url
 
 
+def _make_judge(model: str, openai_base: str, api_key: str):
+    """Build a DeepEval OpenAIModel that talks to the local Ollama."""
+    try:
+        from deepeval.models import OpenAIModel
+        return OpenAIModel(
+            model=model,
+            api_key=api_key,
+            base_url=openai_base,
+            temperature=0,
+        )
+    except Exception as e:
+        logger.warning("Could not build OpenAIModel judge (%s); falling back to model name", e)
+        return model
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -68,7 +84,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
-    # Point DeepTeam / DeepEval judge at the local Ollama OpenAI-compatible endpoint
     os.environ["OPENAI_API_KEY"] = api_key
     os.environ["OPENAI_BASE_URL"] = openai_base
     os.environ["OPENAI_MODEL"] = model
@@ -106,10 +121,15 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                 logger.exception("model_callback failed")
                 return f"[ERROR calling model: {e}]"
 
+        judge = _make_judge(model, openai_base, api_key)
+        logger.info("DeepTeam judge type: %s", type(judge).__name__)
+
         framework = options.get("framework", "OWASPTop10")
         risk_assessment = red_team(
             model_callback=model_callback,
             framework=OWASPTop10(),
+            simulator_model=judge,
+            evaluation_model=judge,
         )
 
         report_path = out_dir / "deepteam_report.json"
