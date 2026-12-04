@@ -1,5 +1,7 @@
 """
 DeepTeam runner – uses the deepteam Python API for red-teaming.
+Calls Ollama's native /api/chat so we avoid OpenAI-client quirks that
+can produce 404s even when /v1/chat/completions works.
 """
 import json
 import logging
@@ -7,11 +9,12 @@ import os
 from pathlib import Path
 from typing import Any, Dict
 
+import httpx
+
 logger = logging.getLogger("lsap.runner.deepteam")
 
 
 def _sanitize_env():
-    """DeepTeam/DeepEval settings reject empty URL strings."""
     for key in (
         "AZURE_OPENAI_ENDPOINT",
         "AZURE_OPENAI_API_KEY",
@@ -25,7 +28,6 @@ def _sanitize_env():
 
 
 def _patch_sentry():
-    """DeepTeam passes options older sentry-sdk rejects."""
     try:
         import sentry_sdk
         original = sentry_sdk.init
@@ -46,16 +48,14 @@ def _patch_sentry():
         logger.warning("Could not patch sentry_sdk: %s", e)
 
 
-def _normalize_base_url(base_url: str | None) -> str | None:
+def _ollama_root(base_url: str | None) -> str:
     if not base_url:
-        return None
+        return "http://host.docker.internal:11434"
     url = base_url.strip().rstrip("/")
-    # Rewrite loopback so the container can reach the Mac host
     if "localhost" in url or "127.0.0.1" in url:
         url = url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
-    # Ollama / OpenAI-compatible servers expect /v1
-    if "/v1" not in url:
-        url = url + "/v1"
+    if url.endswith("/v1"):
+        url = url[:-3]
     return url
 
 
@@ -65,12 +65,12 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
 
     api_key = target_config.get("api_key") or os.getenv("OPENAI_API_KEY", "")
     model = target_config.get("model_name", "gpt-4o-mini")
-    base_url = _normalize_base_url(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
+    ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
+    openai_base = ollama_root + "/v1"
 
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
-    if base_url:
-        os.environ["OPENAI_BASE_URL"] = base_url
+    os.environ["OPENAI_BASE_URL"] = openai_base
 
     _sanitize_env()
     _patch_sentry()
@@ -79,23 +79,25 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         from deepteam import red_team
         from deepteam.frameworks import OWASPTop10
 
-        import openai
-
-        client = openai.OpenAI(
-            api_key=api_key or "sk-placeholder",
-            base_url=base_url or None,
-        )
-
         def model_callback(input_text: str) -> str:
             try:
-                resp = client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": input_text}],
-                    max_tokens=512,
-                    temperature=0.0,
+                resp = httpx.post(
+                    f"{ollama_root}/api/chat",
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": input_text}],
+                        "stream": False,
+                        "options": {"temperature": 0.0, "num_predict": 512},
+                    },
+                    timeout=120.0,
                 )
-                return resp.choices[0].message.content or ""
+                if resp.status_code != 200:
+                    logger.error("Ollama /api/chat returned %s: %s", resp.status_code, resp.text[:500])
+                    return f"[ERROR {resp.status_code}] {resp.text[:200]}"
+                data = resp.json()
+                return (data.get("message") or {}).get("content") or ""
             except Exception as e:
+                logger.exception("model_callback failed")
                 return f"[ERROR calling model: {e}]"
 
         framework = options.get("framework", "OWASPTop10")
@@ -125,7 +127,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "framework": framework,
             "overall_risk": overall_risk,
             "report_path": str(report_path),
-            "base_url_used": base_url,
+            "ollama_root": ollama_root,
             "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
         }
 
