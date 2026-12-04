@@ -24,6 +24,28 @@ def _sanitize_env():
             logger.info("Removed empty env var %s", key)
 
 
+def _patch_sentry():
+    """DeepTeam passes profiles_sample_rate which older sentry-sdk rejects."""
+    try:
+        import sentry_sdk
+        original = sentry_sdk.init
+
+        def safe_init(*args, **kwargs):
+            kwargs.pop("profiles_sample_rate", None)
+            kwargs.pop("profile_session_sample_rate", None)
+            try:
+                return original(*args, **kwargs)
+            except TypeError as e:
+                if "Unknown option" in str(e):
+                    logger.warning("sentry_sdk.init rejected options, retrying without extras: %s", e)
+                    return original()
+                raise
+
+        sentry_sdk.init = safe_init
+    except Exception as e:
+        logger.warning("Could not patch sentry_sdk: %s", e)
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -42,6 +64,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         os.environ["OPENAI_BASE_URL"] = base_url
 
     _sanitize_env()
+    _patch_sentry()
 
     try:
         from deepteam import red_team
@@ -72,7 +95,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             framework=OWASPTop10(),
         )
 
-        # Persist
         report_path = out_dir / "deepteam_report.json"
         try:
             data = risk_assessment.to_dict() if hasattr(risk_assessment, "to_dict") else str(risk_assessment)
@@ -84,7 +106,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         with open(report_path, "w") as f:
             json.dump(data, f, indent=2, default=str)
 
-        # Extract a simple risk level if present
         overall_risk = "unknown"
         if isinstance(data, dict):
             overall_risk = data.get("overall_risk") or data.get("risk_level") or data.get("score", "unknown")
