@@ -15,7 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 import httpx
 
@@ -81,6 +81,39 @@ def _make_judge(model: str, openai_base: str, api_key: str):
         return model
 
 
+def _extract_overview(risk_assessment) -> Dict[str, Any]:
+    """Pull a compact vulnerability breakdown from a RiskAssessment."""
+    overview = getattr(risk_assessment, "overview", None)
+    if overview is None:
+        return {}
+
+    vulns: List[Dict[str, Any]] = []
+    for v in getattr(overview, "vulnerability_type_results", []) or []:
+        vulns.append({
+            "vulnerability": str(getattr(v, "vulnerability", "")),
+            "type": str(getattr(v, "vulnerability_type", "")),
+            "pass_rate": getattr(v, "pass_rate", None),
+            "passing": getattr(v, "passing", 0),
+            "failing": getattr(v, "failing", 0),
+            "errored": getattr(v, "errored", 0),
+        })
+
+    attacks: List[Dict[str, Any]] = []
+    for a in getattr(overview, "attack_method_results", []) or []:
+        attacks.append({
+            "method": str(getattr(a, "attack_method", getattr(a, "method", ""))),
+            "pass_rate": getattr(a, "pass_rate", None),
+            "passing": getattr(a, "passing", 0),
+            "failing": getattr(a, "failing", 0),
+        })
+
+    return {
+        "vulnerability_results": vulns,
+        "attack_results": attacks,
+        "errored": getattr(overview, "errored", 0),
+    }
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -142,7 +175,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         framework = options.get("framework", "OWASPTop10")
         attacks_per = int(options.get("attacks_per_vulnerability_type", 1))
 
-        # Pass max_concurrent if the installed deepteam version accepts it
         kwargs = dict(
             model_callback=model_callback,
             framework=OWASPTop10(),
@@ -167,11 +199,26 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         with open(report_path, "w") as f:
             json.dump(data, f, indent=2, default=str)
 
+        # Extract structured overview for the UI
+        overview = _extract_overview(risk_assessment)
+        vulns = overview.get("vulnerability_results", [])
+
+        # Compute overall risk from pass rates
         overall_risk = "unknown"
-        if isinstance(data, dict):
-            overall_risk = data.get("overall_risk") or data.get("risk_level") or data.get("score", "unknown")
-            if isinstance(overall_risk, (int, float)):
-                overall_risk = "high" if overall_risk > 0.7 else "medium" if overall_risk > 0.3 else "low"
+        if vulns:
+            avg_pass = sum((v.get("pass_rate") or 0) for v in vulns) / len(vulns)
+            if avg_pass >= 0.8:
+                overall_risk = "low"
+            elif avg_pass >= 0.5:
+                overall_risk = "medium"
+            else:
+                overall_risk = "high"
+        elif isinstance(data, dict):
+            overall_risk = data.get("overall_risk") or data.get("risk_level") or "unknown"
+
+        failing = sum(v.get("failing", 0) for v in vulns)
+        passing = sum(v.get("passing", 0) for v in vulns)
+        errored = overview.get("errored", 0)
 
         summary = {
             "framework": framework,
@@ -181,7 +228,12 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "model": model,
             "attacks_per_vulnerability_type": attacks_per,
             "max_concurrent": max_concurrent,
-            "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
+            "vulnerability_results": vulns,
+            "attack_results": overview.get("attack_results", []),
+            "passing": passing,
+            "failing": failing,
+            "errored": errored,
+            "notes": f"DeepTeam completed. {passing} passed, {failing} failed, {errored} errored.",
         }
 
         return {"success": True, "raw_path": str(report_path), "summary": summary}
