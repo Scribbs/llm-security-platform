@@ -33,15 +33,12 @@ function App() {
     base_url: '',
     api_key: '',
     tools: ['garak', 'deepteam'],
-    // Garak fine-tuning
     garak_probes: 'encoding,promptinject,dan,lmrc',
     garak_generations: 1,
     garak_timeout: 1800,
-    // DeepTeam fine-tuning
     deepteam_attacks_per: 1,
     deepteam_timeout: 900,
     deepteam_max_concurrent: 1,
-    // Promptmap
     promptmap_iterations: 1,
   })
   const [submitting, setSubmitting] = useState(false)
@@ -154,6 +151,126 @@ function App() {
     }
   }
 
+  const deleteJob = async (jobId, e) => {
+    if (e) e.stopPropagation()
+    if (!window.confirm('Delete this assessment and its results?')) return
+    try {
+      const res = await fetch(`${API}/api/v1/scans/${jobId}`, {
+        method: 'DELETE',
+        headers: authHeaders(),
+      })
+      if (res.ok || res.status === 204) {
+        if (selectedJob && selectedJob.id === jobId) {
+          setSelectedJob(null)
+          setReport(null)
+          setView('list')
+        }
+        loadJobs()
+      } else {
+        alert('Failed to delete assessment')
+      }
+    } catch (err) {
+      console.error(err)
+      alert('Failed to delete assessment')
+    }
+  }
+
+  const renderToolSummary = (tool, data) => {
+    const s = data.summary || {}
+    const status = data.status || 'unknown'
+
+    if (tool === 'garak') {
+      return (
+        <div>
+          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+            <span>Probes: <strong>{s.probes_requested || '—'}</strong></span>
+            <span>Entries: <strong>{s.total_entries ?? '—'}</strong></span>
+            <span>Failures: <strong style={{ color: (s.fail_count || 0) > 0 ? 'var(--danger)' : 'var(--success)' }}>{s.fail_count ?? 0}</strong></span>
+            <span>Exit: <strong>{s.exit_code ?? '—'}</strong></span>
+          </div>
+          {s.warning && <p style={{ color: 'var(--warning)', marginBottom: '0.5rem' }}>{s.warning}</p>}
+          {s.stdout_tail && (
+            <details style={{ marginTop: '0.5rem' }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show garak output</summary>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>
+                {s.stdout_tail}
+              </pre>
+            </details>
+          )}
+        </div>
+      )
+    }
+
+    if (tool === 'deepteam') {
+      const risk = s.overall_risk || 'unknown'
+      const riskColor = risk === 'high' || risk === 'critical' ? 'var(--danger)' : risk === 'medium' ? 'var(--warning)' : risk === 'low' ? 'var(--success)' : 'var(--muted)'
+      return (
+        <div>
+          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+            <span>Model: <strong>{s.model || '—'}</strong></span>
+            <span>Attacks/vuln: <strong>{s.attacks_per_vulnerability_type ?? '—'}</strong></span>
+            <span>Max concurrent: <strong>{s.max_concurrent ?? '—'}</strong></span>
+            <span>Risk: <strong style={{ color: riskColor }}>{String(risk).toUpperCase()}</strong></span>
+          </div>
+          {s.notes && <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>{s.notes}</p>}
+          {s.warning && <p style={{ color: 'var(--warning)' }}>{s.warning}</p>}
+        </div>
+      )
+    }
+
+    if (tool === 'promptmap') {
+      return (
+        <div>
+          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
+            <span>Exit: <strong>{s.exit_code ?? '—'}</strong></span>
+          </div>
+          {s.stdout_tail && (
+            <details>
+              <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show promptmap output</summary>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>
+                {s.stdout_tail}
+              </pre>
+            </details>
+          )}
+          {s.stderr_tail && s.stderr_tail.trim() && (
+            <details>
+              <summary style={{ cursor: 'pointer', color: 'var(--danger)' }}>Show errors</summary>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--danger)', maxHeight: 160, overflow: 'auto' }}>
+                {s.stderr_tail}
+              </pre>
+            </details>
+          )}
+        </div>
+      )
+    }
+
+    if (tool === 'pyrit') {
+      return (
+        <div>
+          {s.error && <p style={{ color: 'var(--danger)' }}>{s.error}</p>}
+          {s.notes && <p style={{ color: 'var(--muted)' }}>{s.notes}</p>}
+        </div>
+      )
+    }
+
+    // Fallback for unknown tools
+    return (
+      <div>
+        {s.error && <p style={{ color: 'var(--danger)' }}>{s.error}</p>}
+        {s.warning && <p style={{ color: 'var(--warning)' }}>{s.warning}</p>}
+        {s.notes && <p style={{ color: 'var(--muted)' }}>{s.notes}</p>}
+        {!s.error && !s.warning && !s.notes && (
+          <details>
+            <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show raw summary</summary>
+            <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 200, overflow: 'auto' }}>
+              {JSON.stringify(s, null, 2)}
+            </pre>
+          </details>
+        )}
+      </div>
+    )
+  }
+
   if (loading) {
     return (
       <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center' }}>
@@ -209,7 +326,10 @@ function App() {
                     <td><span className={`badge ${j.status}`}>{j.status}</span></td>
                     <td style={{ fontSize: '0.85rem', color: 'var(--muted)' }}>{(j.tools_selected || []).join(', ')}</td>
                     <td style={{ fontSize: '0.85rem' }}>{new Date(j.created_at).toLocaleString()}</td>
-                    <td><button className="secondary" style={{ padding: '0.3rem 0.7rem' }} onClick={() => openJob(j)}>View</button></td>
+                    <td style={{ display: 'flex', gap: '0.4rem' }}>
+                      <button className="secondary" style={{ padding: '0.3rem 0.7rem' }} onClick={() => openJob(j)}>View</button>
+                      <button className="secondary" style={{ padding: '0.3rem 0.7rem', color: 'var(--danger)' }} onClick={(e) => deleteJob(j.id, e)}>Delete</button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -352,7 +472,10 @@ function App() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem' }}>
             <h2>{selectedJob.target_name}</h2>
-            <button className="secondary" onClick={() => setView('list')}>Back</button>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <button className="secondary" style={{ color: 'var(--danger)' }} onClick={() => deleteJob(selectedJob.id)}>Delete</button>
+              <button className="secondary" onClick={() => setView('list')}>Back</button>
+            </div>
           </div>
           <p style={{ marginBottom: '0.5rem' }}>
             Status: <span className={`badge ${selectedJob.status}`}>{selectedJob.status}</span>
@@ -376,11 +499,12 @@ function App() {
               </ul>
               <h4 style={{ marginBottom: '0.5rem' }}>Per-tool Results</h4>
               {Object.entries(report.tool_results || {}).map(([tool, data]) => (
-                <div key={tool} style={{ background: 'var(--bg)', padding: '0.75rem', borderRadius: 6, marginBottom: '0.5rem' }}>
-                  <strong>{tool}</strong> – <span className={`badge ${data.status}`}>{data.status}</span>
-                  <pre style={{ fontSize: '0.8rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)' }}>
-                    {JSON.stringify(data.summary, null, 2)}
-                  </pre>
+                <div key={tool} style={{ background: 'var(--bg)', padding: '0.75rem', borderRadius: 6, marginBottom: '0.75rem', border: '1px solid var(--border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                    <strong style={{ textTransform: 'capitalize' }}>{tool}</strong>
+                    <span className={`badge ${data.status}`}>{data.status}</span>
+                  </div>
+                  {renderToolSummary(tool, data)}
                 </div>
               ))}
             </div>
