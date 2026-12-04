@@ -7,6 +7,9 @@ so DeepTeam does not request gpt-4o / gpt-3.5-turbo (which 404 on Ollama).
 Local models are slower, but the deepeval 300s default causes long hangs.
 We set a shorter per-attempt timeout so a stuck call fails quickly and the
 orchestrator can continue to the next tool.
+
+max_concurrent limits how many requests DeepTeam fires in parallel so a
+local Ollama instance is not overwhelmed.
 """
 import json
 import logging
@@ -87,8 +90,9 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
-    # Shorter per-attempt timeout for local models so we fail fast instead of hanging 300s x retries
     per_attempt = str(options.get("deepeval_timeout", 90))
+    max_concurrent = int(options.get("max_concurrent", 1))
+
     os.environ["DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE"] = per_attempt
     os.environ["DEEPEVAL_RETRY_MAX_ATTEMPTS"] = "1"
 
@@ -101,7 +105,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     _sanitize_env()
     _patch_sentry()
 
-    logger.info("DeepTeam using ollama_root=%s model=%s per_attempt_timeout=%ss", ollama_root, model, per_attempt)
+    logger.info(
+        "DeepTeam using ollama_root=%s model=%s per_attempt_timeout=%ss max_concurrent=%s",
+        ollama_root, model, per_attempt, max_concurrent,
+    )
 
     try:
         from deepteam import red_team
@@ -135,13 +142,19 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         framework = options.get("framework", "OWASPTop10")
         attacks_per = int(options.get("attacks_per_vulnerability_type", 1))
 
-        risk_assessment = red_team(
+        # Pass max_concurrent if the installed deepteam version accepts it
+        kwargs = dict(
             model_callback=model_callback,
             framework=OWASPTop10(),
             simulator_model=judge,
             evaluation_model=judge,
             attacks_per_vulnerability_type=attacks_per,
         )
+        try:
+            risk_assessment = red_team(**kwargs, max_concurrent=max_concurrent)
+        except TypeError:
+            logger.info("deepteam.red_team does not accept max_concurrent; running without it")
+            risk_assessment = red_team(**kwargs)
 
         report_path = out_dir / "deepteam_report.json"
         try:
@@ -167,6 +180,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "ollama_root": ollama_root,
             "model": model,
             "attacks_per_vulnerability_type": attacks_per,
+            "max_concurrent": max_concurrent,
             "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
         }
 
@@ -181,7 +195,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         }
     except Exception as e:
         logger.exception("DeepTeam runner failed")
-        # Save whatever was written so far
         artifacts = [str(p) for p in out_dir.rglob("*") if p.is_file()]
         is_timeout = "timed out" in str(e).lower() or "timeout" in str(e).lower()
         return {
@@ -191,7 +204,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                 "error": str(e),
                 "timeout": is_timeout,
                 "partial": bool(artifacts),
-                "warning": f"DeepTeam timed out or failed. Partial results saved. Continuing to next tool." if is_timeout else str(e),
+                "warning": "DeepTeam timed out or failed. Partial results saved. Continuing to next tool." if is_timeout else str(e),
                 "artifacts": artifacts,
             },
         }
