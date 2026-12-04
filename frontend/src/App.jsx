@@ -40,6 +40,7 @@ function App() {
     // DeepTeam fine-tuning
     deepteam_attacks_per: 1,
     deepteam_timeout: 900,
+    deepteam_max_concurrent: 1,
     // Promptmap
     promptmap_iterations: 1,
   })
@@ -78,6 +79,7 @@ function App() {
       garak_timeout: 600,
       deepteam_attacks_per: 1,
       deepteam_timeout: 600,
+      deepteam_max_concurrent: 1,
       promptmap_iterations: 1,
     })
   }
@@ -101,6 +103,7 @@ function App() {
           generations: Number(form.garak_generations) || 1,
           timeout: Number(form.garak_timeout) || 1800,
           attacks_per_vulnerability_type: Number(form.deepteam_attacks_per) || 1,
+          max_concurrent: Number(form.deepteam_max_concurrent) || 1,
           iterations: Number(form.promptmap_iterations) || 1,
           garak: {
             probes: form.garak_probes,
@@ -111,6 +114,8 @@ function App() {
             framework: 'OWASPTop10',
             attacks_per_vulnerability_type: Number(form.deepteam_attacks_per) || 1,
             timeout: Number(form.deepteam_timeout) || 900,
+            max_concurrent: Number(form.deepteam_max_concurrent) || 1,
+            deepeval_timeout: 90,
           },
           promptmap: {
             iterations: Number(form.promptmap_iterations) || 1,
@@ -303,10 +308,14 @@ function App() {
             {form.tools.includes('deepteam') && (
               <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '1rem', display: 'grid', gap: '0.75rem' }}>
                 <strong>DeepTeam options</strong>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
                   <div>
                     <label>Attacks per vulnerability</label>
                     <input type="number" min="1" max="10" value={form.deepteam_attacks_per} onChange={(e) => setForm({ ...form, deepteam_attacks_per: e.target.value })} />
+                  </div>
+                  <div>
+                    <label>Max concurrent</label>
+                    <input type="number" min="1" max="8" value={form.deepteam_max_concurrent} onChange={(e) => setForm({ ...form, deepteam_max_concurrent: e.target.value })} />
                   </div>
                   <div>
                     <label>Timeout (seconds)</label>
@@ -314,7 +323,7 @@ function App() {
                   </div>
                 </div>
                 <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
-                  Lower attacks-per-vulnerability finishes faster on local models.
+                  Set max concurrent to 1 for local Ollama so requests are not parallelized.
                 </p>
               </div>
             )}
