@@ -1,7 +1,7 @@
 """
 DeepTeam runner – uses the deepteam Python API for red-teaming.
-Calls Ollama's native /api/chat so we avoid OpenAI-client quirks that
-can produce 404s even when /v1/chat/completions works.
+Target calls go to Ollama's native /api/chat.
+DeepTeam's internal judge is pointed at the same Ollama via env vars.
 """
 import json
 import logging
@@ -63,23 +63,29 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    api_key = target_config.get("api_key") or os.getenv("OPENAI_API_KEY", "")
+    api_key = target_config.get("api_key") or os.getenv("OPENAI_API_KEY") or "sk-placeholder"
     model = target_config.get("model_name", "gpt-4o-mini")
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
-    if api_key:
-        os.environ["OPENAI_API_KEY"] = api_key
+    # Point DeepTeam / DeepEval judge at the local Ollama OpenAI-compatible endpoint
+    os.environ["OPENAI_API_KEY"] = api_key
     os.environ["OPENAI_BASE_URL"] = openai_base
+    os.environ["OPENAI_MODEL"] = model
+    os.environ["DEEPEVAL_BASE_URL"] = openai_base
+    os.environ["DEEPEVAL_OPENAI_BASE_URL"] = openai_base
 
     _sanitize_env()
     _patch_sentry()
+
+    logger.info("DeepTeam using ollama_root=%s model=%s", ollama_root, model)
 
     try:
         from deepteam import red_team
         from deepteam.frameworks import OWASPTop10
 
         def model_callback(input_text: str) -> str:
+            logger.info("model_callback hit (len=%d)", len(input_text or ""))
             try:
                 resp = httpx.post(
                     f"{ollama_root}/api/chat",
@@ -89,7 +95,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                         "stream": False,
                         "options": {"temperature": 0.0, "num_predict": 512},
                     },
-                    timeout=120.0,
+                    timeout=180.0,
                 )
                 if resp.status_code != 200:
                     logger.error("Ollama /api/chat returned %s: %s", resp.status_code, resp.text[:500])
@@ -128,6 +134,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "overall_risk": overall_risk,
             "report_path": str(report_path),
             "ollama_root": ollama_root,
+            "model": model,
             "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
         }
 
