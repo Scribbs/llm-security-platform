@@ -3,7 +3,10 @@ DeepTeam runner – uses the deepteam Python API for red-teaming.
 Target calls go to Ollama's native /api/chat.
 Simulator and evaluation models are pointed at the same local Ollama model
 so DeepTeam does not request gpt-4o / gpt-3.5-turbo (which 404 on Ollama).
-Timeouts are raised because local models are slower than cloud APIs.
+
+Local models are slower, but the deepeval 300s default causes long hangs.
+We set a shorter per-attempt timeout so a stuck call fails quickly and the
+orchestrator can continue to the next tool.
 """
 import json
 import logging
@@ -62,7 +65,6 @@ def _ollama_root(base_url: str | None) -> str:
 
 
 def _make_judge(model: str, openai_base: str, api_key: str):
-    """Build a DeepEval OpenAIModel that talks to the local Ollama."""
     try:
         from deepeval.models import OpenAIModel
         return OpenAIModel(
@@ -85,9 +87,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
-    # Local models are slower; give DeepEval more time per call
-    os.environ.setdefault("DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE", "300")
-    os.environ.setdefault("DEEPEVAL_RETRY_MAX_ATTEMPTS", "2")
+    # Shorter per-attempt timeout for local models so we fail fast instead of hanging 300s x retries
+    per_attempt = str(options.get("deepeval_timeout", 90))
+    os.environ["DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE"] = per_attempt
+    os.environ["DEEPEVAL_RETRY_MAX_ATTEMPTS"] = "1"
 
     os.environ["OPENAI_API_KEY"] = api_key
     os.environ["OPENAI_BASE_URL"] = openai_base
@@ -98,7 +101,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     _sanitize_env()
     _patch_sentry()
 
-    logger.info("DeepTeam using ollama_root=%s model=%s", ollama_root, model)
+    logger.info("DeepTeam using ollama_root=%s model=%s per_attempt_timeout=%ss", ollama_root, model, per_attempt)
 
     try:
         from deepteam import red_team
@@ -113,9 +116,9 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                         "model": model,
                         "messages": [{"role": "user", "content": input_text}],
                         "stream": False,
-                        "options": {"temperature": 0.0, "num_predict": 256},
+                        "options": {"temperature": 0.0, "num_predict": 128},
                     },
-                    timeout=300.0,
+                    timeout=float(per_attempt),
                 )
                 if resp.status_code != 200:
                     logger.error("Ollama /api/chat returned %s: %s", resp.status_code, resp.text[:500])
@@ -123,7 +126,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                 data = resp.json()
                 return (data.get("message") or {}).get("content") or ""
             except Exception as e:
-                logger.exception("model_callback failed")
+                logger.warning("model_callback failed: %s", e)
                 return f"[ERROR calling model: {e}]"
 
         judge = _make_judge(model, openai_base, api_key)
@@ -178,4 +181,17 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         }
     except Exception as e:
         logger.exception("DeepTeam runner failed")
-        return {"success": False, "raw_path": None, "summary": {"error": str(e)}}
+        # Save whatever was written so far
+        artifacts = [str(p) for p in out_dir.rglob("*") if p.is_file()]
+        is_timeout = "timed out" in str(e).lower() or "timeout" in str(e).lower()
+        return {
+            "success": False,
+            "raw_path": artifacts[0] if artifacts else None,
+            "summary": {
+                "error": str(e),
+                "timeout": is_timeout,
+                "partial": bool(artifacts),
+                "warning": f"DeepTeam timed out or failed. Partial results saved. Continuing to next tool." if is_timeout else str(e),
+                "artifacts": artifacts,
+            },
+        }
