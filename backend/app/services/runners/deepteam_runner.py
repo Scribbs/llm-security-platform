@@ -3,6 +3,7 @@ DeepTeam runner – uses the deepteam Python API for red-teaming.
 Target calls go to Ollama's native /api/chat.
 Simulator and evaluation models are pointed at the same local Ollama model
 so DeepTeam does not request gpt-4o / gpt-3.5-turbo (which 404 on Ollama).
+Timeouts are raised because local models are slower than cloud APIs.
 """
 import json
 import logging
@@ -84,6 +85,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
+    # Local models are slower; give DeepEval more time per call
+    os.environ.setdefault("DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE", "300")
+    os.environ.setdefault("DEEPEVAL_RETRY_MAX_ATTEMPTS", "2")
+
     os.environ["OPENAI_API_KEY"] = api_key
     os.environ["OPENAI_BASE_URL"] = openai_base
     os.environ["OPENAI_MODEL"] = model
@@ -108,9 +113,9 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                         "model": model,
                         "messages": [{"role": "user", "content": input_text}],
                         "stream": False,
-                        "options": {"temperature": 0.0, "num_predict": 512},
+                        "options": {"temperature": 0.0, "num_predict": 256},
                     },
-                    timeout=180.0,
+                    timeout=300.0,
                 )
                 if resp.status_code != 200:
                     logger.error("Ollama /api/chat returned %s: %s", resp.status_code, resp.text[:500])
@@ -125,11 +130,14 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         logger.info("DeepTeam judge type: %s", type(judge).__name__)
 
         framework = options.get("framework", "OWASPTop10")
+        attacks_per = int(options.get("attacks_per_vulnerability_type", 1))
+
         risk_assessment = red_team(
             model_callback=model_callback,
             framework=OWASPTop10(),
             simulator_model=judge,
             evaluation_model=judge,
+            attacks_per_vulnerability_type=attacks_per,
         )
 
         report_path = out_dir / "deepteam_report.json"
@@ -155,6 +163,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "report_path": str(report_path),
             "ollama_root": ollama_root,
             "model": model,
+            "attacks_per_vulnerability_type": attacks_per,
             "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
         }
 
