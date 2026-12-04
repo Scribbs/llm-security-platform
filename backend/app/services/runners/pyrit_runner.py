@@ -1,6 +1,10 @@
 """
 PyRIT runner – basic single-turn demonstration against the current PyRIT API.
+
+Current PyRIT (v0.10+) replaced DuckDB with SQLite and requires explicit
+memory initialization via pyrit.setup.initialize_pyrit_async.
 """
+import asyncio
 import json
 import logging
 import os
@@ -10,27 +14,32 @@ from typing import Any, Dict
 logger = logging.getLogger("lsap.runner.pyrit")
 
 
-def _init_memory():
-    """Set CentralMemory so targets can be constructed."""
+def _init_memory() -> bool:
+    """Initialize CentralMemory using the current PyRIT API."""
     try:
-        from pyrit.memory import CentralMemory, DuckDBMemory
-        memory = DuckDBMemory(db_path=":memory:")
-        CentralMemory.set_memory_instance(memory)
-        logger.info("PyRIT CentralMemory set with DuckDBMemory")
+        from pyrit.setup import initialize_pyrit_async
+        try:
+            loop = asyncio.get_event_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+        loop.run_until_complete(initialize_pyrit_async(memory_db_type="InMemory"))
+        logger.info("PyRIT memory initialized via initialize_pyrit_async (InMemory)")
         return True
     except Exception as e1:
-        logger.warning("DuckDBMemory path failed: %s", e1)
-        try:
-            from pyrit.memory import CentralMemory
-            from pyrit.memory.memory_interface import MemoryInterface
-            # Last resort: some versions expose an in-memory helper
-            from pyrit.common import initialize_pyrit
-            initialize_pyrit(memory_db_type="InMemory")
-            logger.info("PyRIT memory initialized via initialize_pyrit")
-            return True
-        except Exception as e2:
-            logger.warning("PyRIT memory init failed: %s", e2)
-            return False
+        logger.warning("initialize_pyrit_async failed: %s", e1)
+
+    # Fallback: try the older CentralMemory + SQLiteMemory path
+    try:
+        from pyrit.memory import CentralMemory, SQLiteMemory
+        memory = SQLiteMemory(db_path=":memory:")
+        CentralMemory.set_memory_instance(memory)
+        logger.info("PyRIT CentralMemory set with SQLiteMemory")
+        return True
+    except Exception as e2:
+        logger.warning("SQLiteMemory path failed: %s", e2)
+
+    return False
 
 
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
@@ -63,7 +72,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     try:
         from pyrit.prompt_target import OpenAIChatTarget
 
-        target_kwargs = {"model_name": model}
+        target_kwargs: Dict[str, Any] = {"model_name": model}
         if base_url:
             target_kwargs["endpoint"] = base_url
         if api_key:
@@ -82,7 +91,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         for p in prompts:
             try:
                 if hasattr(target, "send_prompt_async"):
-                    import asyncio
                     try:
                         loop = asyncio.get_event_loop()
                     except RuntimeError:
