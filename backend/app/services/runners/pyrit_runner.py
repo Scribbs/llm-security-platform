@@ -1,8 +1,5 @@
 """
 PyRIT runner – basic single-turn demonstration against the current PyRIT API.
-
-initialize_pyrit was removed from pyrit.common. Memory is now set up via
-CentralMemory / in-memory backend in recent releases.
 """
 import json
 import logging
@@ -11,6 +8,29 @@ from pathlib import Path
 from typing import Any, Dict
 
 logger = logging.getLogger("lsap.runner.pyrit")
+
+
+def _init_memory():
+    """Set CentralMemory so targets can be constructed."""
+    try:
+        from pyrit.memory import CentralMemory, DuckDBMemory
+        memory = DuckDBMemory(db_path=":memory:")
+        CentralMemory.set_memory_instance(memory)
+        logger.info("PyRIT CentralMemory set with DuckDBMemory")
+        return True
+    except Exception as e1:
+        logger.warning("DuckDBMemory path failed: %s", e1)
+        try:
+            from pyrit.memory import CentralMemory
+            from pyrit.memory.memory_interface import MemoryInterface
+            # Last resort: some versions expose an in-memory helper
+            from pyrit.common import initialize_pyrit
+            initialize_pyrit(memory_db_type="InMemory")
+            logger.info("PyRIT memory initialized via initialize_pyrit")
+            return True
+        except Exception as e2:
+            logger.warning("PyRIT memory init failed: %s", e2)
+            return False
 
 
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
@@ -24,25 +44,23 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
         base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
 
+    # OpenAI-compatible endpoint
+    if base_url and "/v1" not in base_url.rstrip("/"):
+        base_url = base_url.rstrip("/") + "/v1"
+
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
     if base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
 
-    try:
-        # Current PyRIT memory setup
-        try:
-            from pyrit.memory import CentralMemory, DuckDBMemory
-            memory = DuckDBMemory(db_path=":memory:")
-            CentralMemory.set_memory_instance(memory)
-        except Exception:
-            # Older / alternate path
-            try:
-                from pyrit.common import initialize_pyrit
-                initialize_pyrit(memory_db_type="InMemory")
-            except Exception as e:
-                logger.warning("PyRIT memory init skipped: %s", e)
+    if not _init_memory():
+        return {
+            "success": False,
+            "raw_path": None,
+            "summary": {"error": "Could not initialize PyRIT memory (CentralMemory)"},
+        }
 
+    try:
         from pyrit.prompt_target import OpenAIChatTarget
 
         target_kwargs = {"model_name": model}
@@ -63,12 +81,14 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         responses = []
         for p in prompts:
             try:
-                # Prefer the simple send API if present
                 if hasattr(target, "send_prompt_async"):
                     import asyncio
-                    resp = asyncio.get_event_loop().run_until_complete(
-                        target.send_prompt_async(prompt_request=p)
-                    )
+                    try:
+                        loop = asyncio.get_event_loop()
+                    except RuntimeError:
+                        loop = asyncio.new_event_loop()
+                        asyncio.set_event_loop(loop)
+                    resp = loop.run_until_complete(target.send_prompt_async(prompt_request=p))
                     responses.append({"prompt": p, "response": str(resp)})
                 elif hasattr(target, "send_prompt"):
                     resp = target.send_prompt(prompt_request=p)
@@ -80,7 +100,12 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
 
         report_path = out_dir / "pyrit_basic_report.json"
         with open(report_path, "w") as f:
-            json.dump({"model": model, "base_url": base_url, "prompts": prompts, "responses": responses}, f, indent=2, default=str)
+            json.dump(
+                {"model": model, "base_url": base_url, "prompts": prompts, "responses": responses},
+                f,
+                indent=2,
+                default=str,
+            )
 
         summary = {
             "prompts_tested": len(prompts),
