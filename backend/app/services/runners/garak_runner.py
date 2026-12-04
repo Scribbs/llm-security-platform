@@ -4,6 +4,7 @@ Garak runner – executes NVIDIA garak against the configured target.
 import json
 import logging
 import os
+import socket
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -14,11 +15,8 @@ logger = logging.getLogger("lsap.runner.garak")
 
 def _normalize_ollama_host(base_url: Optional[str]) -> str:
     """
-    Convert UI base_url (http://host:port or http://host:port/v1) into
-    the host:port form expected by garak's native ollama generator.
-
-    When running inside Docker on a Mac, localhost/127.0.0.1 must become
-    host.docker.internal so the container can reach the host Ollama.
+    Convert UI base_url into host:port for garak's native ollama generator.
+    Rewrite loopback so the container can reach the Mac host.
     """
     if not base_url:
         return "host.docker.internal:11434"
@@ -29,22 +27,23 @@ def _normalize_ollama_host(base_url: Optional[str]) -> str:
     host = parsed.hostname or "host.docker.internal"
     port = parsed.port or 11434
 
-    # Rewrite loopback so the container can reach the Mac host
     if host in ("localhost", "127.0.0.1", "0.0.0.0"):
         host = "host.docker.internal"
 
     return f"{host}:{port}"
 
 
+def _ollama_reachable(host: str) -> bool:
+    try:
+        h, p = host.split(":")
+        with socket.create_connection((h, int(p)), timeout=3):
+            return True
+    except Exception as e:
+        logger.warning("Ollama not reachable at %s: %s", host, e)
+        return False
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Returns:
-        {
-            "success": bool,
-            "raw_path": str | None,
-            "summary": dict
-        }
-    """
     out_dir = Path(job_dir) / "garak"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -68,8 +67,25 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     )
 
     if use_ollama:
-        # Native Ollama generator — host:port, not OpenAI /v1
         host = _normalize_ollama_host(base_url)
+        if not _ollama_reachable(host):
+            # Try the common Docker Desktop host alias as a last resort
+            alt = "host.docker.internal:11434"
+            if host != alt and _ollama_reachable(alt):
+                logger.info("Falling back to %s", alt)
+                host = alt
+            else:
+                return {
+                    "success": False,
+                    "raw_path": None,
+                    "summary": {
+                        "error": f"Ollama not reachable from container at {host}. "
+                                 "On Mac ensure Ollama is running and listening on 0.0.0.0:11434 "
+                                 "(OLLAMA_HOST=0.0.0.0).",
+                        "host_tried": host,
+                    },
+                }
+
         gen_opts = {
             "ollama": {
                 "OllamaGenerator": {
@@ -94,10 +110,8 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         logger.info("garak ollama host=%s model=%s", host, model)
 
     elif ttype in ("openai", "azure_openai") or base_url:
-        # OpenAI-compatible (vLLM, cloud OpenAI, etc.)
         if base_url and "/v1" not in base_url.rstrip("/"):
             base_url = base_url.rstrip("/") + "/v1"
-        # Rewrite loopback for OpenAI-compatible too
         if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
             base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
         if base_url:
