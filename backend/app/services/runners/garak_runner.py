@@ -69,7 +69,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     if use_ollama:
         host = _normalize_ollama_host(base_url)
         if not _ollama_reachable(host):
-            # Try the common Docker Desktop host alias as a last resort
             alt = "host.docker.internal:11434"
             if host != alt and _ollama_reachable(alt):
                 logger.info("Falling back to %s", alt)
@@ -86,11 +85,15 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                     },
                 }
 
+        # Official ollama Python client (used by garak) reads OLLAMA_HOST
+        env["OLLAMA_HOST"] = host
+        logger.info("Set OLLAMA_HOST=%s for garak", host)
+
         gen_opts = {
             "ollama": {
                 "OllamaGenerator": {
                     "host": host,
-                    "timeout": int(options.get("timeout", 120)),
+                    "timeout": int(options.get("timeout", 300)),
                 }
             }
         }
