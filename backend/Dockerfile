@@ -33,6 +33,9 @@ RUN pip install --no-cache-dir "deepteam" "sentry-sdk>=2.19.0" || echo "WARN: de
 RUN pip install --no-cache-dir "promptmap" || echo "WARN: promptmap install failed – runner will report it"
 RUN pip install --no-cache-dir "pyrit" || echo "WARN: pyrit install failed – runner will report it"
 
+# Tool installs can upgrade FastAPI. Re-pin so the telemetry/Sentry conflict cannot return.
+RUN pip install --no-cache-dir --force-reinstall "fastapi==0.114.2"
+
 # Application code (runners live under app/services/runners)
 COPY app ./app
 
