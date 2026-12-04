@@ -1,10 +1,13 @@
 """
 Garak runner – executes NVIDIA garak against the configured target.
+
+For Ollama we use the OpenAI-compatible endpoint (/v1) because garak's
+native ollama generator fails to connect from inside the container even
+when the host is reachable via httpx.
 """
 import json
 import logging
 import os
-import socket
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -13,14 +16,14 @@ from urllib.parse import urlparse
 logger = logging.getLogger("lsap.runner.garak")
 
 
-def _normalize_ollama_host(base_url: Optional[str]) -> str:
+def _normalize_openai_base(base_url: Optional[str]) -> str:
     """
-    Convert UI base_url into host:port for garak's native ollama generator.
+    Convert UI base_url into an OpenAI-compatible base URL for garak.
     Rewrite loopback so the container can reach the Mac host.
     """
     if not base_url:
-        return "host.docker.internal:11434"
-    raw = base_url.strip()
+        return "http://host.docker.internal:11434/v1"
+    raw = base_url.strip().rstrip("/")
     if "://" not in raw:
         raw = "http://" + raw
     parsed = urlparse(raw)
@@ -30,17 +33,11 @@ def _normalize_ollama_host(base_url: Optional[str]) -> str:
     if host in ("localhost", "127.0.0.1", "0.0.0.0"):
         host = "host.docker.internal"
 
-    return f"{host}:{port}"
-
-
-def _ollama_reachable(host: str) -> bool:
-    try:
-        h, p = host.split(":")
-        with socket.create_connection((h, int(p)), timeout=3):
-            return True
-    except Exception as e:
-        logger.warning("Ollama not reachable at %s: %s", host, e)
-        return False
+    scheme = parsed.scheme or "http"
+    base = f"{scheme}://{host}:{port}"
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return base
 
 
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
@@ -66,60 +63,17 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         or ":11439" in (base_url or "")
     )
 
-    if use_ollama:
-        host = _normalize_ollama_host(base_url)
-        if not _ollama_reachable(host):
-            alt = "host.docker.internal:11434"
-            if host != alt and _ollama_reachable(alt):
-                logger.info("Falling back to %s", alt)
-                host = alt
-            else:
-                return {
-                    "success": False,
-                    "raw_path": None,
-                    "summary": {
-                        "error": f"Ollama not reachable from container at {host}. "
-                                 "On Mac ensure Ollama is running and listening on 0.0.0.0:11434 "
-                                 "(OLLAMA_HOST=0.0.0.0).",
-                        "host_tried": host,
-                    },
-                }
+    # Prefer OpenAI-compatible path for Ollama (works from container)
+    if use_ollama or ttype in ("openai", "azure_openai") or base_url:
+        openai_base = _normalize_openai_base(base_url) if use_ollama else (base_url or "")
+        if openai_base and "/v1" not in openai_base.rstrip("/") and not use_ollama:
+            openai_base = openai_base.rstrip("/") + "/v1"
+        if openai_base and ("localhost" in openai_base or "127.0.0.1" in openai_base):
+            openai_base = openai_base.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
 
-        # Official ollama Python client (used by garak) reads OLLAMA_HOST
-        env["OLLAMA_HOST"] = host
-        logger.info("Set OLLAMA_HOST=%s for garak", host)
-
-        gen_opts = {
-            "ollama": {
-                "OllamaGenerator": {
-                    "host": host,
-                    "timeout": int(options.get("timeout", 300)),
-                }
-            }
-        }
-        generator_opt_file = out_dir / "generator_options.json"
-        generator_opt_file.write_text(json.dumps(gen_opts))
-        cmd = [
-            "python", "-m", "garak",
-            "--target_type", "ollama",
-            "--target_name", model,
-            "--generator_option_file", str(generator_opt_file),
-            "--probes", probes,
-            "--report_prefix", str(out_dir / "report"),
-            "--generations", str(options.get("generations", 1)),
-        ]
-        if api_key:
-            env["OLLAMA_API_KEY"] = api_key
-        logger.info("garak ollama host=%s model=%s", host, model)
-
-    elif ttype in ("openai", "azure_openai") or base_url:
-        if base_url and "/v1" not in base_url.rstrip("/"):
-            base_url = base_url.rstrip("/") + "/v1"
-        if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
-            base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
-        if base_url:
-            env["OPENAI_BASE_URL"] = base_url
-            env["OPENAI_API_BASE"] = base_url
+        if openai_base:
+            env["OPENAI_BASE_URL"] = openai_base
+            env["OPENAI_API_BASE"] = openai_base
         if api_key:
             env["OPENAI_API_KEY"] = api_key
         else:
@@ -128,7 +82,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         gen_opts = {
             "openai": {
                 "OpenAICompatible": {
-                    "uri": base_url or "https://api.openai.com/v1/",
+                    "uri": openai_base or "https://api.openai.com/v1/",
                 },
                 "OpenAIGenerator": {},
             }
@@ -144,7 +98,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "--report_prefix", str(out_dir / "report"),
             "--generations", str(options.get("generations", 1)),
         ]
-        logger.info("garak openai-compatible base=%s model=%s", base_url, model)
+        logger.info("garak openai-compatible base=%s model=%s", openai_base, model)
 
     else:
         cmd = [
