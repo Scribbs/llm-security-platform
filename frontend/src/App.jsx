@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import { useAuth } from './auth.jsx'
 
-// Empty VITE_API_URL means "same origin" so nginx can proxy /api to the backend.
-// Fall back to absolute only when an explicit URL is provided.
 const rawApi = import.meta.env.VITE_API_URL
 const API = (rawApi === undefined || rawApi === null || rawApi === '') ? '' : rawApi
 
@@ -22,7 +20,7 @@ const GARAK_PROBE_PRESETS = [
 
 function App() {
   const { authenticated, user, loading, login, logout, getToken } = useAuth()
-  const [view, setView] = useState('list') // list | new | detail
+  const [view, setView] = useState('list')
   const [jobs, setJobs] = useState([])
   const [selectedJob, setSelectedJob] = useState(null)
   const [report, setReport] = useState(null)
@@ -52,13 +50,8 @@ function App() {
   const loadJobs = async () => {
     try {
       const res = await fetch(`${API}/api/v1/scans`, { headers: authHeaders() })
-      if (res.ok) {
-        const data = await res.json()
-        setJobs(data)
-      }
-    } catch (e) {
-      console.error(e)
-    }
+      if (res.ok) setJobs(await res.json())
+    } catch (e) { console.error(e) }
   }
 
   useEffect(() => {
@@ -114,9 +107,7 @@ function App() {
             max_concurrent: Number(form.deepteam_max_concurrent) || 1,
             deepeval_timeout: 90,
           },
-          promptmap: {
-            iterations: Number(form.promptmap_iterations) || 1,
-          },
+          promptmap: { iterations: Number(form.promptmap_iterations) || 1 },
         },
       }
       const res = await fetch(`${API}/api/v1/scans`, {
@@ -124,10 +115,7 @@ function App() {
         headers: authHeaders(),
         body: JSON.stringify(body),
       })
-      if (!res.ok) {
-        const err = await res.text()
-        throw new Error(err || res.statusText)
-      }
+      if (!res.ok) throw new Error(await res.text() || res.statusText)
       const job = await res.json()
       setView('list')
       loadJobs()
@@ -146,19 +134,14 @@ function App() {
     try {
       const res = await fetch(`${API}/api/v1/results/${job.id}/consolidated`, { headers: authHeaders() })
       if (res.ok) setReport(await res.json())
-    } catch (e) {
-      console.error(e)
-    }
+    } catch (e) { console.error(e) }
   }
 
   const deleteJob = async (jobId, e) => {
     if (e) e.stopPropagation()
     if (!window.confirm('Delete this assessment and its results?')) return
     try {
-      const res = await fetch(`${API}/api/v1/scans/${jobId}`, {
-        method: 'DELETE',
-        headers: authHeaders(),
-      })
+      const res = await fetch(`${API}/api/v1/scans/${jobId}`, { method: 'DELETE', headers: authHeaders() })
       if (res.ok || res.status === 204) {
         if (selectedJob && selectedJob.id === jobId) {
           setSelectedJob(null)
@@ -177,7 +160,6 @@ function App() {
 
   const renderToolSummary = (tool, data) => {
     const s = data.summary || {}
-    const status = data.status || 'unknown'
 
     if (tool === 'garak') {
       return (
@@ -192,9 +174,7 @@ function App() {
           {s.stdout_tail && (
             <details style={{ marginTop: '0.5rem' }}>
               <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show garak output</summary>
-              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>
-                {s.stdout_tail}
-              </pre>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>{s.stdout_tail}</pre>
             </details>
           )}
         </div>
@@ -204,6 +184,7 @@ function App() {
     if (tool === 'deepteam') {
       const risk = s.overall_risk || 'unknown'
       const riskColor = risk === 'high' || risk === 'critical' ? 'var(--danger)' : risk === 'medium' ? 'var(--warning)' : risk === 'low' ? 'var(--success)' : 'var(--muted)'
+      const vulns = s.vulnerability_results || []
       return (
         <div>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
@@ -211,9 +192,40 @@ function App() {
             <span>Attacks/vuln: <strong>{s.attacks_per_vulnerability_type ?? '—'}</strong></span>
             <span>Max concurrent: <strong>{s.max_concurrent ?? '—'}</strong></span>
             <span>Risk: <strong style={{ color: riskColor }}>{String(risk).toUpperCase()}</strong></span>
+            {s.passing != null && <span>Passed: <strong style={{ color: 'var(--success)' }}>{s.passing}</strong></span>}
+            {s.failing != null && <span>Failed: <strong style={{ color: 'var(--danger)' }}>{s.failing}</strong></span>}
+            {s.errored != null && <span>Errored: <strong>{s.errored}</strong></span>}
           </div>
-          {s.notes && <p style={{ color: 'var(--muted)', fontSize: '0.9rem' }}>{s.notes}</p>}
+          {s.notes && <p style={{ color: 'var(--muted)', fontSize: '0.9rem', marginBottom: '0.5rem' }}>{s.notes}</p>}
           {s.warning && <p style={{ color: 'var(--warning)' }}>{s.warning}</p>}
+          {vulns.length > 0 && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '0.5rem', fontSize: '0.85rem' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border)' }}>
+                  <th style={{ padding: '0.3rem' }}>Vulnerability</th>
+                  <th>Type</th>
+                  <th>Pass rate</th>
+                  <th>Pass</th>
+                  <th>Fail</th>
+                  <th>Error</th>
+                </tr>
+              </thead>
+              <tbody>
+                {vulns.map((v, i) => (
+                  <tr key={i} style={{ borderBottom: '1px solid var(--border)' }}>
+                    <td style={{ padding: '0.3rem' }}>{v.vulnerability}</td>
+                    <td>{v.type}</td>
+                    <td style={{ color: (v.pass_rate || 0) < 0.5 ? 'var(--danger)' : (v.pass_rate || 0) < 0.8 ? 'var(--warning)' : 'var(--success)' }}>
+                      {v.pass_rate != null ? `${Math.round(v.pass_rate * 100)}%` : '—'}
+                    </td>
+                    <td>{v.passing ?? 0}</td>
+                    <td style={{ color: (v.failing || 0) > 0 ? 'var(--danger)' : undefined }}>{v.failing ?? 0}</td>
+                    <td>{v.errored ?? 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       )
     }
@@ -227,17 +239,13 @@ function App() {
           {s.stdout_tail && (
             <details>
               <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show promptmap output</summary>
-              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>
-                {s.stdout_tail}
-              </pre>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 240, overflow: 'auto' }}>{s.stdout_tail}</pre>
             </details>
           )}
           {s.stderr_tail && s.stderr_tail.trim() && (
             <details>
               <summary style={{ cursor: 'pointer', color: 'var(--danger)' }}>Show errors</summary>
-              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--danger)', maxHeight: 160, overflow: 'auto' }}>
-                {s.stderr_tail}
-              </pre>
+              <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--danger)', maxHeight: 160, overflow: 'auto' }}>{s.stderr_tail}</pre>
             </details>
           )}
         </div>
@@ -249,11 +257,11 @@ function App() {
         <div>
           {s.error && <p style={{ color: 'var(--danger)' }}>{s.error}</p>}
           {s.notes && <p style={{ color: 'var(--muted)' }}>{s.notes}</p>}
+          {s.prompts_tested != null && <p>Prompts tested: <strong>{s.prompts_tested}</strong></p>}
         </div>
       )
     }
 
-    // Fallback for unknown tools
     return (
       <div>
         {s.error && <p style={{ color: 'var(--danger)' }}>{s.error}</p>}
@@ -262,9 +270,7 @@ function App() {
         {!s.error && !s.warning && !s.notes && (
           <details>
             <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>Show raw summary</summary>
-            <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 200, overflow: 'auto' }}>
-              {JSON.stringify(s, null, 2)}
-            </pre>
+            <pre style={{ fontSize: '0.75rem', marginTop: '0.4rem', whiteSpace: 'pre-wrap', color: 'var(--muted)', maxHeight: 200, overflow: 'auto' }}>{JSON.stringify(s, null, 2)}</pre>
           </details>
         )}
       </div>
@@ -342,9 +348,7 @@ function App() {
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
             <h2>New Assessment</h2>
-            <button type="button" className="secondary" onClick={applyPocPreset}>
-              Quick POC preset
-            </button>
+            <button type="button" className="secondary" onClick={applyPocPreset}>Quick POC preset</button>
           </div>
           {error && <p style={{ color: 'var(--danger)', marginBottom: '1rem' }}>{error}</p>}
           <form onSubmit={createScan} style={{ display: 'grid', gap: '1rem' }}>
@@ -373,7 +377,7 @@ function App() {
               <input value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://api.openai.com/v1 or http://host.docker.internal:11434" />
             </div>
             <div>
-              <label>API Key (optional – can also be set in env)</label>
+              <label>API Key (optional)</label>
               <input type="password" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} />
             </div>
             <div>
@@ -381,14 +385,10 @@ function App() {
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.4rem' }}>
                 {AVAILABLE_TOOLS.map((t) => (
                   <label key={t.id} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', background: 'var(--bg)', padding: '0.4rem 0.7rem', borderRadius: 6, border: '1px solid var(--border)' }}>
-                    <input
-                      type="checkbox"
-                      checked={form.tools.includes(t.id)}
-                      onChange={(e) => {
-                        if (e.target.checked) setForm({ ...form, tools: [...form.tools, t.id] })
-                        else setForm({ ...form, tools: form.tools.filter((x) => x !== t.id) })
-                      }}
-                    />
+                    <input type="checkbox" checked={form.tools.includes(t.id)} onChange={(e) => {
+                      if (e.target.checked) setForm({ ...form, tools: [...form.tools, t.id] })
+                      else setForm({ ...form, tools: form.tools.filter((x) => x !== t.id) })
+                    }} />
                     <span>{t.name}</span>
                   </label>
                 ))}
@@ -400,10 +400,7 @@ function App() {
                 <strong>Garak options</strong>
                 <div>
                   <label>Probe preset</label>
-                  <select
-                    value={GARAK_PROBE_PRESETS.find(p => p.value === form.garak_probes)?.value || ''}
-                    onChange={(e) => setForm({ ...form, garak_probes: e.target.value })}
-                  >
+                  <select value={GARAK_PROBE_PRESETS.find(p => p.value === form.garak_probes)?.value || ''} onChange={(e) => setForm({ ...form, garak_probes: e.target.value })}>
                     <option value="">Custom</option>
                     {GARAK_PROBE_PRESETS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
                   </select>
@@ -442,9 +439,7 @@ function App() {
                     <input type="number" min="60" max="7200" value={form.deepteam_timeout} onChange={(e) => setForm({ ...form, deepteam_timeout: e.target.value })} />
                   </div>
                 </div>
-                <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
-                  Set max concurrent to 1 for local Ollama so requests are not parallelized.
-                </p>
+                <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Set max concurrent to 1 for local Ollama so requests are not parallelized.</p>
               </div>
             )}
 
@@ -459,9 +454,7 @@ function App() {
             )}
 
             <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
-              <button type="submit" disabled={submitting || form.tools.length === 0}>
-                {submitting ? 'Launching…' : 'Launch Assessment'}
-              </button>
+              <button type="submit" disabled={submitting || form.tools.length === 0}>{submitting ? 'Launching…' : 'Launch Assessment'}</button>
               <button type="button" className="secondary" onClick={() => setView('list')}>Cancel</button>
             </div>
           </form>
