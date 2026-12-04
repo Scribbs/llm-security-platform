@@ -1,5 +1,6 @@
 # Core API stack – prefer packages with prebuilt wheels
-fastapi==0.115.6
+# Pinned below 0.115 to avoid native telemetry that conflicts with sentry-sdk logging
+fastapi==0.114.2
 uvicorn[standard]==0.34.0
 pydantic==2.10.4
 pydantic-settings==2.7.0
