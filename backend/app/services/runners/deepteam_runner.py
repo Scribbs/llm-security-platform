@@ -25,14 +25,14 @@ def _sanitize_env():
 
 
 def _patch_sentry():
-    """DeepTeam passes profiles_sample_rate which older sentry-sdk rejects."""
+    """DeepTeam passes options older sentry-sdk rejects."""
     try:
         import sentry_sdk
         original = sentry_sdk.init
 
         def safe_init(*args, **kwargs):
-            kwargs.pop("profiles_sample_rate", None)
-            kwargs.pop("profile_session_sample_rate", None)
+            for k in ("profiles_sample_rate", "profile_session_sample_rate", "send_default_pii"):
+                kwargs.pop(k, None)
             try:
                 return original(*args, **kwargs)
             except TypeError as e:
@@ -46,17 +46,26 @@ def _patch_sentry():
         logger.warning("Could not patch sentry_sdk: %s", e)
 
 
+def _normalize_base_url(base_url: str | None) -> str | None:
+    if not base_url:
+        return None
+    url = base_url.strip().rstrip("/")
+    # Rewrite loopback so the container can reach the Mac host
+    if "localhost" in url or "127.0.0.1" in url:
+        url = url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+    # Ollama / OpenAI-compatible servers expect /v1
+    if "/v1" not in url:
+        url = url + "/v1"
+    return url
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     api_key = target_config.get("api_key") or os.getenv("OPENAI_API_KEY", "")
     model = target_config.get("model_name", "gpt-4o-mini")
-    base_url = target_config.get("base_url")
-
-    # Rewrite loopback so the container can reach the Mac host
-    if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
-        base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
+    base_url = _normalize_base_url(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
 
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
@@ -116,6 +125,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "framework": framework,
             "overall_risk": overall_risk,
             "report_path": str(report_path),
+            "base_url_used": base_url,
             "notes": "DeepTeam assessment completed. Inspect the JSON report for vulnerability breakdown.",
         }
 
