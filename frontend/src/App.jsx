@@ -13,6 +13,13 @@ const AVAILABLE_TOOLS = [
   { id: 'promptmap', name: 'Promptmap', desc: 'Prompt injection scanner' },
 ]
 
+const GARAK_PROBE_PRESETS = [
+  { label: 'Quick (encoding)', value: 'encoding' },
+  { label: 'Injection only', value: 'promptinject' },
+  { label: 'DAN only', value: 'dan' },
+  { label: 'Full (encoding,promptinject,dan,lmrc)', value: 'encoding,promptinject,dan,lmrc' },
+]
+
 function App() {
   const { authenticated, user, loading, login, logout, getToken } = useAuth()
   const [view, setView] = useState('list') // list | new | detail
@@ -26,7 +33,15 @@ function App() {
     base_url: '',
     api_key: '',
     tools: ['garak', 'deepteam'],
+    // Garak fine-tuning
     garak_probes: 'encoding,promptinject,dan,lmrc',
+    garak_generations: 1,
+    garak_timeout: 1800,
+    // DeepTeam fine-tuning
+    deepteam_attacks_per: 1,
+    deepteam_timeout: 900,
+    // Promptmap
+    promptmap_iterations: 1,
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState(null)
@@ -54,6 +69,19 @@ function App() {
     return () => clearInterval(iv)
   }, [loading])
 
+  const applyPocPreset = () => {
+    setForm({
+      ...form,
+      tools: ['garak'],
+      garak_probes: 'encoding',
+      garak_generations: 1,
+      garak_timeout: 600,
+      deepteam_attacks_per: 1,
+      deepteam_timeout: 600,
+      promptmap_iterations: 1,
+    })
+  }
+
   const createScan = async (e) => {
     e.preventDefault()
     setSubmitting(true)
@@ -69,8 +97,24 @@ function App() {
         },
         tools: form.tools,
         options: {
-          garak: { probes: form.garak_probes },
-          deepteam: { framework: 'OWASPTop10' },
+          probes: form.garak_probes,
+          generations: Number(form.garak_generations) || 1,
+          timeout: Number(form.garak_timeout) || 1800,
+          attacks_per_vulnerability_type: Number(form.deepteam_attacks_per) || 1,
+          iterations: Number(form.promptmap_iterations) || 1,
+          garak: {
+            probes: form.garak_probes,
+            generations: Number(form.garak_generations) || 1,
+            timeout: Number(form.garak_timeout) || 1800,
+          },
+          deepteam: {
+            framework: 'OWASPTop10',
+            attacks_per_vulnerability_type: Number(form.deepteam_attacks_per) || 1,
+            timeout: Number(form.deepteam_timeout) || 900,
+          },
+          promptmap: {
+            iterations: Number(form.promptmap_iterations) || 1,
+          },
         },
       }
       const res = await fetch(`${API}/api/v1/scans`, {
@@ -171,7 +215,12 @@ function App() {
 
       {view === 'new' && (
         <div className="card">
-          <h2 style={{ marginBottom: '1.25rem' }}>New Assessment</h2>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+            <h2>New Assessment</h2>
+            <button type="button" className="secondary" onClick={applyPocPreset}>
+              Quick POC preset
+            </button>
+          </div>
           {error && <p style={{ color: 'var(--danger)', marginBottom: '1rem' }}>{error}</p>}
           <form onSubmit={createScan} style={{ display: 'grid', gap: '1rem' }}>
             <div>
@@ -196,7 +245,7 @@ function App() {
             </div>
             <div>
               <label>Base URL (optional)</label>
-              <input value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://api.openai.com/v1 or http://ollama:11434/v1" />
+              <input value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder="https://api.openai.com/v1 or http://host.docker.internal:11434" />
             </div>
             <div>
               <label>API Key (optional – can also be set in env)</label>
@@ -220,12 +269,66 @@ function App() {
                 ))}
               </div>
             </div>
+
             {form.tools.includes('garak') && (
-              <div>
-                <label>Garak probes (comma-separated)</label>
-                <input value={form.garak_probes} onChange={(e) => setForm({ ...form, garak_probes: e.target.value })} />
+              <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '1rem', display: 'grid', gap: '0.75rem' }}>
+                <strong>Garak options</strong>
+                <div>
+                  <label>Probe preset</label>
+                  <select
+                    value={GARAK_PROBE_PRESETS.find(p => p.value === form.garak_probes)?.value || ''}
+                    onChange={(e) => setForm({ ...form, garak_probes: e.target.value })}
+                  >
+                    <option value="">Custom</option>
+                    {GARAK_PROBE_PRESETS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label>Probes (comma-separated)</label>
+                  <input value={form.garak_probes} onChange={(e) => setForm({ ...form, garak_probes: e.target.value })} placeholder="encoding,promptinject" />
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <div>
+                    <label>Generations</label>
+                    <input type="number" min="1" max="5" value={form.garak_generations} onChange={(e) => setForm({ ...form, garak_generations: e.target.value })} />
+                  </div>
+                  <div>
+                    <label>Timeout (seconds)</label>
+                    <input type="number" min="60" max="7200" value={form.garak_timeout} onChange={(e) => setForm({ ...form, garak_timeout: e.target.value })} />
+                  </div>
+                </div>
               </div>
             )}
+
+            {form.tools.includes('deepteam') && (
+              <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '1rem', display: 'grid', gap: '0.75rem' }}>
+                <strong>DeepTeam options</strong>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                  <div>
+                    <label>Attacks per vulnerability</label>
+                    <input type="number" min="1" max="10" value={form.deepteam_attacks_per} onChange={(e) => setForm({ ...form, deepteam_attacks_per: e.target.value })} />
+                  </div>
+                  <div>
+                    <label>Timeout (seconds)</label>
+                    <input type="number" min="60" max="7200" value={form.deepteam_timeout} onChange={(e) => setForm({ ...form, deepteam_timeout: e.target.value })} />
+                  </div>
+                </div>
+                <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>
+                  Lower attacks-per-vulnerability finishes faster on local models.
+                </p>
+              </div>
+            )}
+
+            {form.tools.includes('promptmap') && (
+              <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '1rem', display: 'grid', gap: '0.75rem' }}>
+                <strong>Promptmap options</strong>
+                <div>
+                  <label>Iterations</label>
+                  <input type="number" min="1" max="5" value={form.promptmap_iterations} onChange={(e) => setForm({ ...form, promptmap_iterations: e.target.value })} />
+                </div>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
               <button type="submit" disabled={submitting || form.tools.length === 0}>
                 {submitting ? 'Launching…' : 'Launch Assessment'}
