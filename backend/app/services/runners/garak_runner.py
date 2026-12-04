@@ -46,6 +46,15 @@ def _collect_artifacts(out_dir: Path) -> List[str]:
     return [str(p) for p in files]
 
 
+def _to_str(val) -> str:
+    """Coerce subprocess output (bytes or str) to a safe string."""
+    if val is None:
+        return ""
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return str(val)
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "garak"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -150,8 +159,8 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
 
         summary = {
             "exit_code": result.returncode,
-            "stdout_tail": result.stdout[-2000:] if result.stdout else "",
-            "stderr_tail": result.stderr[-2000:] if result.stderr else "",
+            "stdout_tail": _to_str(result.stdout)[-2000:],
+            "stderr_tail": _to_str(result.stderr)[-2000:],
             "total_entries": total,
             "fail_count": fail_count,
             "failed_probes": fail_count,
@@ -176,8 +185,8 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                 "partial": True,
                 "warning": f"Garak timed out after {timeout}s. Partial results saved. Continuing to next tool.",
                 "artifacts": artifacts,
-                "stdout_tail": (e.stdout or "")[-1500:] if e.stdout else "",
-                "stderr_tail": (e.stderr or "")[-1500:] if e.stderr else "",
+                "stdout_tail": _to_str(e.stdout)[-1500:],
+                "stderr_tail": _to_str(e.stderr)[-1500:],
                 "probes_requested": probes,
             },
         }
