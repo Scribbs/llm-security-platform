@@ -105,7 +105,7 @@ function App() {
             attacks_per_vulnerability_type: Number(form.deepteam_attacks_per) || 1,
             timeout: Number(form.deepteam_timeout) || 900,
             max_concurrent: Number(form.deepteam_max_concurrent) || 1,
-            deepeval_timeout: 90,
+            deepeval_timeout: 120,
           },
           promptmap: { iterations: Number(form.promptmap_iterations) || 1 },
         },
@@ -185,6 +185,7 @@ function App() {
       const risk = s.overall_risk || 'unknown'
       const riskColor = risk === 'high' || risk === 'critical' ? 'var(--danger)' : risk === 'medium' ? 'var(--warning)' : risk === 'low' ? 'var(--success)' : 'var(--muted)'
       const vulns = s.vulnerability_results || []
+      const errorSamples = s.error_samples || []
       return (
         <div>
           <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '0.5rem' }}>
@@ -194,7 +195,7 @@ function App() {
             <span>Risk: <strong style={{ color: riskColor }}>{String(risk).toUpperCase()}</strong></span>
             {s.passing != null && <span>Passed: <strong style={{ color: 'var(--success)' }}>{s.passing}</strong></span>}
             {s.failing != null && <span>Failed: <strong style={{ color: 'var(--danger)' }}>{s.failing}</strong></span>}
-            {s.errored != null && <span>Errored: <strong>{s.errored}</strong></span>}
+            {s.errored != null && <span>Errored: <strong style={{ color: s.errored > 0 ? 'var(--warning)' : undefined }}>{s.errored}</strong></span>}
           </div>
           {s.notes && <p style={{ color: 'var(--muted)', fontSize: '0.9rem', marginBottom: '0.5rem' }}>{s.notes}</p>}
           {s.warning && <p style={{ color: 'var(--warning)' }}>{s.warning}</p>}
@@ -226,6 +227,14 @@ function App() {
               </tbody>
             </table>
           )}
+          {errorSamples.length > 0 && (
+            <details style={{ marginTop: '0.75rem' }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--warning)' }}>Show error samples ({errorSamples.length})</summary>
+              <ul style={{ marginTop: '0.4rem', paddingLeft: '1.25rem', fontSize: '0.8rem', color: 'var(--muted)' }}>
+                {errorSamples.map((e, i) => <li key={i} style={{ marginBottom: '0.3rem' }}>{e}</li>)}
+              </ul>
+            </details>
+          )}
         </div>
       )
     }
@@ -253,11 +262,27 @@ function App() {
     }
 
     if (tool === 'pyrit') {
+      const responses = s.responses || []
       return (
         <div>
           {s.error && <p style={{ color: 'var(--danger)' }}>{s.error}</p>}
-          {s.notes && <p style={{ color: 'var(--muted)' }}>{s.notes}</p>}
-          {s.prompts_tested != null && <p>Prompts tested: <strong>{s.prompts_tested}</strong></p>}
+          {s.notes && <p style={{ color: 'var(--muted)', marginBottom: '0.5rem' }}>{s.notes}</p>}
+          {s.prompts_tested != null && <p style={{ marginBottom: '0.5rem' }}>Prompts tested: <strong>{s.prompts_tested}</strong></p>}
+          {responses.length > 0 && (
+            <div style={{ display: 'grid', gap: '0.5rem' }}>
+              {responses.map((r, i) => (
+                <div key={i} style={{ background: 'var(--surface)', padding: '0.5rem', borderRadius: 4, border: '1px solid var(--border)' }}>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginBottom: '0.25rem' }}>Prompt {i + 1}</div>
+                  <div style={{ fontSize: '0.85rem', marginBottom: '0.25rem' }}>{r.prompt}</div>
+                  {r.error ? (
+                    <div style={{ fontSize: '0.8rem', color: 'var(--danger)' }}>Error: {r.error}</div>
+                  ) : (
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text)', whiteSpace: 'pre-wrap', maxHeight: 120, overflow: 'auto' }}>{r.response || '—'}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )
     }
@@ -439,7 +464,7 @@ function App() {
                     <input type="number" min="60" max="7200" value={form.deepteam_timeout} onChange={(e) => setForm({ ...form, deepteam_timeout: e.target.value })} />
                   </div>
                 </div>
-                <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Set max concurrent to 1 for local Ollama so requests are not parallelized.</p>
+                <p style={{ color: 'var(--muted)', fontSize: '0.85rem' }}>Set max concurrent to 1 for local Ollama so requests are not parallelized. Local models often fail DeepTeam's judge JSON format — a larger model or cloud judge works better.</p>
               </div>
             )}
 
