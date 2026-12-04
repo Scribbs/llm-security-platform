@@ -4,6 +4,9 @@ Garak runner – executes NVIDIA garak against the configured target.
 For Ollama we use the OpenAI-compatible endpoint (/v1) because garak's
 native ollama generator fails to connect from inside the container even
 when the host is reachable via httpx.
+
+On timeout, any partial report files are returned so the orchestrator
+can save them and continue to the next tool.
 """
 import json
 import logging
@@ -17,10 +20,6 @@ logger = logging.getLogger("lsap.runner.garak")
 
 
 def _normalize_openai_base(base_url: Optional[str]) -> str:
-    """
-    Convert UI base_url into an OpenAI-compatible base URL for garak.
-    Rewrite loopback so the container can reach the Mac host.
-    """
     if not base_url:
         return "http://host.docker.internal:11434/v1"
     raw = base_url.strip().rstrip("/")
@@ -40,6 +39,13 @@ def _normalize_openai_base(base_url: Optional[str]) -> str:
     return base
 
 
+def _collect_artifacts(out_dir: Path) -> List[str]:
+    files = list(out_dir.glob("report*.jsonl")) + list(out_dir.glob("*.report.jsonl"))
+    files += list(out_dir.glob("*.html"))
+    files += list(out_dir.glob("*.hitlog.jsonl"))
+    return [str(p) for p in files]
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "garak"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -53,6 +59,8 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     if isinstance(probes, list):
         probes = ",".join(probes)
 
+    timeout = int(options.get("timeout", 1800))
+
     env = os.environ.copy()
     cmd: List[str]
 
@@ -63,7 +71,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         or ":11439" in (base_url or "")
     )
 
-    # Prefer OpenAI-compatible path for Ollama (works from container)
     if use_ollama or ttype in ("openai", "azure_openai") or base_url:
         openai_base = _normalize_openai_base(base_url) if use_ollama else (base_url or "")
         if openai_base and "/v1" not in openai_base.rstrip("/") and not use_ollama:
@@ -119,17 +126,17 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             cmd,
             capture_output=True,
             text=True,
-            timeout=options.get("timeout", 1800),
+            timeout=timeout,
             env=env,
             cwd=str(out_dir),
         )
 
-        report_files = list(out_dir.glob("report*.jsonl")) + list(out_dir.glob("*.report.jsonl"))
-        html_files = list(out_dir.glob("*.html"))
-        raw_path = str(report_files[0]) if report_files else None
+        artifacts = _collect_artifacts(out_dir)
+        raw_path = artifacts[0] if artifacts else None
 
         fail_count = 0
         total = 0
+        report_files = list(out_dir.glob("report*.jsonl")) + list(out_dir.glob("*.report.jsonl"))
         if report_files:
             try:
                 with open(report_files[0]) as f:
@@ -149,19 +156,36 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "fail_count": fail_count,
             "failed_probes": fail_count,
             "probes_requested": probes,
-            "artifacts": [str(p) for p in report_files + html_files],
+            "artifacts": artifacts,
             "command": " ".join(cmd),
         }
 
         success = result.returncode == 0 or total > 0
         return {"success": success, "raw_path": raw_path, "summary": summary}
 
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
+        artifacts = _collect_artifacts(out_dir)
+        raw_path = artifacts[0] if artifacts else None
+        logger.warning("garak timed out for job %s after %ss; partial artifacts: %s", job_id, timeout, artifacts)
         return {
             "success": False,
-            "raw_path": None,
-            "summary": {"error": "garak timed out", "timeout": options.get("timeout", 1800)},
+            "raw_path": raw_path,
+            "summary": {
+                "error": "garak timed out",
+                "timeout": timeout,
+                "partial": True,
+                "warning": f"Garak timed out after {timeout}s. Partial results saved. Continuing to next tool.",
+                "artifacts": artifacts,
+                "stdout_tail": (e.stdout or "")[-1500:] if e.stdout else "",
+                "stderr_tail": (e.stderr or "")[-1500:] if e.stderr else "",
+                "probes_requested": probes,
+            },
         }
     except Exception as e:
         logger.exception("garak runner error")
-        return {"success": False, "raw_path": None, "summary": {"error": str(e)}}
+        artifacts = _collect_artifacts(out_dir)
+        return {
+            "success": False,
+            "raw_path": artifacts[0] if artifacts else None,
+            "summary": {"error": str(e), "artifacts": artifacts},
+        }
