@@ -1,11 +1,13 @@
 """
 Job orchestrator – runs selected tools against the configured target
 and stores results under /results/<job_id>/.
+
+If a tool times out, partial results are saved with a warning and the
+next tool is started.
 """
 import asyncio
 import json
 import logging
-import os
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,9 +27,6 @@ RUNNERS = {
     "deepteam": deepteam_runner.run,
     "pyrit": pyrit_runner.run,
     "promptmap": promptmap_runner.run,
-    # Add more as they are implemented:
-    # "llmfuzzer": llmfuzzer_runner.run,
-    # "agentic-radar": ...,
 }
 
 
@@ -42,11 +41,25 @@ async def _update_job(db: AsyncSession, job_id: str, **fields):
     await db.commit()
 
 
+def _collect_partial(job_dir: Path, tool: str) -> Dict[str, Any]:
+    """Gather whatever artifacts a tool has written so far."""
+    tool_dir = job_dir / tool
+    artifacts = []
+    if tool_dir.exists():
+        for p in tool_dir.rglob("*"):
+            if p.is_file():
+                artifacts.append(str(p))
+    return {
+        "partial": True,
+        "artifacts": artifacts,
+        "warning": f"{tool} timed out; partial results saved. Review artifacts for completed probes.",
+    }
+
+
 async def run_scan_job(job_id: str):
     """Background task entrypoint."""
     async with AsyncSessionLocal() as db:
         try:
-            # Load job
             result = await db.execute(
                 text("SELECT * FROM lsap.jobs WHERE id = :id"), {"id": job_id}
             )
@@ -87,6 +100,12 @@ async def run_scan_job(job_id: str):
                 progress[tool] = {"status": "running"}
                 await _update_job(db, job_id, progress=json.dumps(progress))
 
+                tool_opts = options.get(tool, options.get(tool.lower(), {}))
+                if not isinstance(tool_opts, dict):
+                    tool_opts = {}
+                # Also merge top-level keys so probes/generations/timeout work either way
+                merged = {**options, **tool_opts}
+
                 try:
                     tool_result = await asyncio.get_event_loop().run_in_executor(
                         None,
@@ -94,7 +113,7 @@ async def run_scan_job(job_id: str):
                             job_id=job_id,
                             job_dir=str(job_dir),
                             target_config=target_config,
-                            options=options.get(tool, options.get(tool.lower(), {})),
+                            options=merged,
                         ),
                     )
                     progress[tool] = {
@@ -102,7 +121,6 @@ async def run_scan_job(job_id: str):
                         "summary": tool_result.get("summary", {}),
                     }
 
-                    # Persist result row – CAST required for asyncpg
                     await db.execute(
                         text("""
                             INSERT INTO lsap.results (job_id, tool_name, status, raw_path, summary)
@@ -122,9 +140,27 @@ async def run_scan_job(job_id: str):
                         overall_success = False
 
                 except Exception as e:
+                    is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
                     logger.exception("Tool %s failed for job %s", tool, job_id)
-                    progress[tool] = {"status": "failed", "error": str(e)}
+
+                    partial = _collect_partial(job_dir, tool) if is_timeout else {}
+                    summary = {
+                        "error": str(e),
+                        "timeout": is_timeout,
+                        **partial,
+                    }
+                    if is_timeout:
+                        summary["warning"] = (
+                            f"{tool} timed out after {merged.get('timeout', 'unknown')}s. "
+                            "Partial results were saved. Continuing to next tool."
+                        )
+
+                    progress[tool] = {
+                        "status": "timeout" if is_timeout else "failed",
+                        "summary": summary,
+                    }
                     overall_success = False
+
                     try:
                         await db.rollback()
                     except Exception:
@@ -132,12 +168,13 @@ async def run_scan_job(job_id: str):
                     await db.execute(
                         text("""
                             INSERT INTO lsap.results (job_id, tool_name, status, summary)
-                            VALUES (:job_id, :tool, 'failed', CAST(:summary AS jsonb))
+                            VALUES (:job_id, :tool, :status, CAST(:summary AS jsonb))
                         """),
                         {
                             "job_id": job_id,
                             "tool": tool,
-                            "summary": json.dumps({"error": str(e), "traceback": traceback.format_exc()}),
+                            "status": "timeout" if is_timeout else "failed",
+                            "summary": json.dumps(summary),
                         },
                     )
                     await db.commit()
@@ -145,6 +182,12 @@ async def run_scan_job(job_id: str):
                 await _update_job(db, job_id, progress=json.dumps(progress))
 
             final_status = "completed" if overall_success else "failed"
+            # If any tool timed out but others finished, mark as completed_with_warnings
+            timed_out = any(p.get("status") == "timeout" for p in progress.values())
+            if timed_out and overall_success is False:
+                # Still failed overall, but UI can show the warning from progress
+                pass
+
             await _update_job(
                 db,
                 job_id,
