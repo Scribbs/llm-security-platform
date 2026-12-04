@@ -1,12 +1,15 @@
 import json
+import shutil
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
+from app.core.config import settings
 from app.models.schemas import ScanRequest, JobSummary, JobDetail, JobStatus
 from app.routers.auth import get_current_user
 from app.services.orchestrator import run_scan_job
@@ -137,3 +140,38 @@ async def get_scan(
         options=row["options"] if isinstance(row["options"], dict) else {},
         results=tool_results,
     )
+
+
+@router.delete("/{job_id}", status_code=204)
+async def delete_scan(
+    job_id: uuid.UUID,
+    user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a job, its results rows, and the on-disk artifacts."""
+    result = await db.execute(
+        text("SELECT id FROM lsap.jobs WHERE id = :id"),
+        {"id": str(job_id)},
+    )
+    if not result.mappings().first():
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    await db.execute(
+        text("DELETE FROM lsap.results WHERE job_id = :id"),
+        {"id": str(job_id)},
+    )
+    await db.execute(
+        text("DELETE FROM lsap.jobs WHERE id = :id"),
+        {"id": str(job_id)},
+    )
+    await db.commit()
+
+    # Remove on-disk results directory
+    job_dir = Path(settings.RESULTS_DIR) / str(job_id)
+    if job_dir.exists():
+        try:
+            shutil.rmtree(job_dir)
+        except Exception:
+            pass
+
+    return None
