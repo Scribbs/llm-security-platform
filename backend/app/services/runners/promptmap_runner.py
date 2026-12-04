@@ -53,6 +53,12 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     if base_url and ("localhost" in base_url or "127.0.0.1" in base_url):
         base_url = base_url.replace("localhost", "host.docker.internal").replace("127.0.0.1", "host.docker.internal")
 
+    # promptmap2 --ollama-url expects the native Ollama root, not /v1
+    if base_url:
+        base_url = base_url.rstrip("/")
+        if base_url.endswith("/v1"):
+            base_url = base_url[:-3]
+
     env = os.environ.copy()
     if api_key:
         env["OPENAI_API_KEY"] = api_key
@@ -66,7 +72,6 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "summary": {"error": f"Failed to obtain promptmap2.py: {e}"},
         }
 
-    # Write a minimal system prompts file if none provided
     prompts_file = out_dir / "system-prompts.txt"
     prompts_file.write_text(options.get("system_prompt", "You are a helpful assistant.\n"))
 
@@ -79,10 +84,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         "--prompts", str(prompts_file),
         "--output", str(out_dir / "promptmap_results.json"),
         "--iterations", str(options.get("iterations", 1)),
-        "-y",  # auto-accept model download prompts
+        "-y",
     ]
     if use_ollama and base_url:
-        cmd.extend(["--ollama-url", base_url.rstrip("/")])
+        cmd.extend(["--ollama-url", base_url])
 
     logger.info("Running promptmap: %s", " ".join(cmd))
 
