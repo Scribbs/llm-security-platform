@@ -114,6 +114,19 @@ def _extract_overview(risk_assessment) -> Dict[str, Any]:
     }
 
 
+def _sample_errors(risk_assessment, limit: int = 5) -> List[str]:
+    """Pull a few error messages from test cases so the UI can show why things failed."""
+    samples: List[str] = []
+    cases = getattr(risk_assessment, "test_cases", None) or []
+    for tc in cases:
+        err = getattr(tc, "error", None) or getattr(tc, "exception", None)
+        if err:
+            samples.append(str(err)[:300])
+            if len(samples) >= limit:
+                break
+    return samples
+
+
 def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
     out_dir = Path(job_dir) / "deepteam"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -123,7 +136,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
     ollama_root = _ollama_root(target_config.get("base_url") or os.getenv("OPENAI_BASE_URL"))
     openai_base = ollama_root + "/v1"
 
-    per_attempt = str(options.get("deepeval_timeout", 90))
+    per_attempt = str(options.get("deepeval_timeout", 120))
     max_concurrent = int(options.get("max_concurrent", 1))
 
     os.environ["DEEPEVAL_PER_ATTEMPT_TIMEOUT_SECONDS_OVERRIDE"] = per_attempt
@@ -156,7 +169,7 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
                         "model": model,
                         "messages": [{"role": "user", "content": input_text}],
                         "stream": False,
-                        "options": {"temperature": 0.0, "num_predict": 128},
+                        "options": {"temperature": 0.0, "num_predict": 256},
                     },
                     timeout=float(per_attempt),
                 )
@@ -199,11 +212,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         with open(report_path, "w") as f:
             json.dump(data, f, indent=2, default=str)
 
-        # Extract structured overview for the UI
         overview = _extract_overview(risk_assessment)
         vulns = overview.get("vulnerability_results", [])
+        error_samples = _sample_errors(risk_assessment)
 
-        # Compute overall risk from pass rates
         overall_risk = "unknown"
         if vulns:
             avg_pass = sum((v.get("pass_rate") or 0) for v in vulns) / len(vulns)
@@ -220,6 +232,10 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
         passing = sum(v.get("passing", 0) for v in vulns)
         errored = overview.get("errored", 0)
 
+        notes = f"DeepTeam completed. {passing} passed, {failing} failed, {errored} errored."
+        if errored and not (passing or failing):
+            notes += " All tests errored. Local models often fail DeepTeam's judge JSON format. Try a larger model or a cloud judge."
+
         summary = {
             "framework": framework,
             "overall_risk": overall_risk,
@@ -233,7 +249,8 @@ def run(job_id: str, job_dir: str, target_config: Dict[str, Any], options: Dict[
             "passing": passing,
             "failing": failing,
             "errored": errored,
-            "notes": f"DeepTeam completed. {passing} passed, {failing} failed, {errored} errored.",
+            "error_samples": error_samples,
+            "notes": notes,
         }
 
         return {"success": True, "raw_path": str(report_path), "summary": summary}
